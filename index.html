@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TOWER CLASH — Online 1v1</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#101624;color:#eef3ff;font:15px system-ui,Arial}main{max-width:1120px;margin:auto;padding:14px}.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}h1{font-size:23px;letter-spacing:2px;margin:0}.sub,.hint{color:#9eafc7;font-size:13px}.panel{background:#1a2639;border:1px solid #354761;border-radius:13px;padding:12px;margin:12px 0}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}input{min-width:170px;flex:1;background:#0f1929;color:white;border:1px solid #425873;border-radius:9px;padding:11px}button{background:#294260;color:#fff;border:1px solid #527094;border-radius:9px;padding:10px 12px;font-weight:650;cursor:pointer}button:hover{background:#365b83}button:disabled{opacity:.4}canvas{width:100%;height:auto;display:block;border:1px solid #415b75;border-radius:14px;background:#1a2c39}.hud{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.pill{background:#1a2639;border:1px solid #354761;border-radius:9px;padding:8px 11px}.actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}.actions button{min-height:44px}.good{color:#72e0a9}.bad{color:#ff9e98}#status{min-height:22px;color:#ffd98b;margin-top:8px}.hidden{display:none}.tiny{font-size:12px;color:#9eafc7;margin-top:8px}@media(max-width:650px){.actions{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><main>
+<div class="head"><div><h1>TOWER CLASH <span style="color:#75d5ff">ONLINE</span></h1><div class="sub">Изометрическое фэнтези • 1 на 1 • 5 минут</div></div><div class="pill" id="net">● Не подключено</div></div>
+<section class="panel" id="lobby">
+ <b>Онлайн-комната</b><p class="hint">Создай комнату и отправь другу ссылку. Для подключения у обоих должен быть открыт этот сайт.</p>
+ <div class="row"><button id="create">＋ Создать комнату</button><input id="roomlink" readonly placeholder="Здесь появится ссылка-приглашение"><button id="copy" disabled>Копировать</button></div>
+ <div class="row" style="margin-top:8px"><input id="roomid" placeholder="Или вставь ID комнаты"><button id="join">Подключиться по ID</button></div>
+ <div class="tiny">Соединение игроков идёт напрямую через WebRTC (PeerJS). Нужен интернет и разрешение браузера на сетевые соединения.</div>
+</section>
+<div class="hud"><div class="pill">⏱ <b id="time">05:00</b></div><div class="pill">🪙 <b id="gold">100</b></div><div class="pill">⚔️ Юниты ур. <b id="ul">1</b></div><div class="pill">🛡 Башни ур. <b id="tl">1</b></div><div class="pill">Твоя сторона: <b id="side">—</b></div></div>
+<canvas id="arena" width="1000" height="570"></canvas>
+<div class="actions">
+<button id="inf">⚔️ Рыцари — 40</button><button id="tank">🛡 Голем — 75</button><button id="tower">🏰 Башня — 90</button><button id="upU">⬆ Улучшить войска — 120</button><button id="upT">⬆ Улучшить башни — 110</button><button id="heal">✨ Лечение базы — 60</button><button id="pause">Ⅱ Пауза</button><button id="reset">↻ Новый матч</button>
+</div><div id="status">Создай комнату или подключись к другу.</div>
+<div class="tiny">Управление матчем: кнопки покупки. Обе стороны могут атаковать и строить одновременно. Время и игровое состояние синхронизируются хостом комнаты. Если соединение оборвётся, обновите страницу и создайте новую комнату.</div>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('arena'),ctx=cv.getContext('2d');
+let peer=null,conn=null,isHost=false,side=null,roomPeerId=null,connected=false,game=null,last=0,sendClock=0,pausedLocal=false;
+const say=t=>$('status').textContent=t;
+function setNet(t,ok=false){$('net').textContent='● '+t;$('net').className='pill '+(ok?'good':'bad')}
+function fresh(){return {time:300,gold:[100,100],base:[1000,1000],ul:[1,1],tl:[1,1],units:[],towers:[],over:false,paused:false,spawn:0,bot:0,serial:1,result:''}}
+function my(){return side===null?0:side}
+function send(o){if(conn&&conn.open)conn.send(o)}
+function updateLink(){let url=location.href.split('#')[0]+'#room='+encodeURIComponent(roomPeerId);$('roomlink').value=url;$('copy').disabled=false}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('roomlink').value);say('Ссылка скопирована — отправь её другу!')}catch{ $('roomlink').select();say('Скопируй выделенную ссылку вручную.')}};
+function startPeer(){return new Promise((resolve,reject)=>{peer=new Peer(undefined,{
+  host: location.hostname,
+  port: location.port ? Number(location.port) : (location.protocol === 'https:' ? 443 : 80),
+  path: '/peerjs',
+  secure: location.protocol === 'https:',
+  debug: 1
+});peer.on('open',id=>resolve(id));peer.on('error',e=>{say('Ошибка сети: '+e.type);reject(e)});peer.on('disconnected',()=>setNet('Связь с сервером потеряна'));});}
+$('create').onclick=async()=>{try{$('create').disabled=true;setNet('Создание комнаты…');let id=await startPeer();roomPeerId=id;side=0;isHost=true;game=fresh();updateLink();setNet('Комната создана — ждём друга',true);say('Ты — СИНИЙ игрок. Отправь другу ссылку-приглашение.');peer.on('connection',c=>{if(conn&&conn.open){c.close();return}conn=c;wireConnection();});}catch(e){$('create').disabled=false}};
+function wireConnection(){conn.on('open',()=>{connected=true;setNet('Друг подключён',true);say('Соперник подключился! Можно начинать бой.');if(isHost)send({type:'init',game,side:1});});conn.on('data',m=>{if(isHost){if(m.type==='action')applyAction(1,m.action);if(m.type==='pause')game.paused=!!m.value;if(m.type==='reset'){game=fresh();send({type:'state',game})}}else{if(m.type==='init'){game=m.game;side=1;connected=true;}if(m.type==='state')game=m.game;if(m.type==='result')game.over=true;}});conn.on('close',()=>{connected=false;setNet('Друг отключился');say('Соединение закрыто.');});}
+async function joinId(id){if(!id)return;try{$('join').disabled=true;setNet('Подключение…');await startPeer();side=1;conn=peer.connect(id,{reliable:true});wireConnection();conn.on('open',()=>{connected=true;setNet('Подключён к комнате',true);say('Ты — КРАСНЫЙ игрок. Ожидай синхронизации матча.');});}catch(e){$('join').disabled=false}}
+$('join').onclick=()=>joinId($('roomid').value.trim());
+if(location.hash.startsWith('#room=')){let id=decodeURIComponent(location.hash.slice(6));$('roomid').value=id;setTimeout(()=>joinId(id),350)}
+function applyAction(s,a){if(!game||game.over)return;let cost={inf:40,tank:75,tower:90,upU:120,upT:110,heal:60}[a];if(cost===undefined||game.gold[s]<cost)return;game.gold[s]-=cost;
+if(a==='inf'||a==='tank'){let lvl=game.ul[s],tank=a==='tank';game.units.push({id:game.serial++,s,x:s?820:180,y:tank?345:385,hp:(tank?165:82)+lvl*18,max:(tank?165:82)+lvl*18,speed:(tank?16:27)+lvl*1.5,dmg:(tank?24:13)+lvl*4,range:34,cd:0,tank});}
+if(a==='tower'){game.towers.push({s,x:s?600+Math.random()*90:310+Math.random()*90,y:185+Math.random()*190,hp:210+game.tl[s]*35,cd:0,dmg:13+game.tl[s]*4})}
+if(a==='upU')game.ul[s]++;
+if(a==='upT'){game.tl[s]++;game.towers.filter(t=>t.s===s).forEach(t=>t.hp+=35)}
+if(a==='heal')game.base[s]=Math.min(1000,game.base[s]+180);
+}
+function action(a){if(!connected||!game||game.over||game.paused){say('Сначала дождись соперника и начала матча.');return}if(isHost)applyAction(0,a);else send({type:'action',action:a})}
+[['inf','inf'],['tank','tank'],['tower','tower'],['upU','upU'],['upT','upT'],['heal','heal']].forEach(([id,a])=>$(id).onclick=()=>action(a));
+$('pause').onclick=()=>{if(!isHost){send({type:'pause',value:true});say('Попросил хоста поставить матч на паузу.');return}if(game){game.paused=!game.paused;send({type:'state',game})}};
+$('reset').onclick=()=>{if(!isHost){say('Новый матч может начать создатель комнаты.');return}if(game){game=fresh();send({type:'state',game});say('Новый матч начался!')}};
+function step(dt){if(!game||!isHost||!connected||game.over||game.paused)return;game.time=Math.max(0,game.time-dt);game.gold[0]+=dt*2.7;game.gold[1]+=dt*2.7;game.spawn+=dt;
+for(let s=0;s<2;s++){let us=game.units.filter(u=>u.s===s),foes=game.units.filter(u=>u.s!==s),ts=game.towers.filter(t=>t.s===s),enemyT=game.towers.filter(t=>t.s!==s),base=1-s;
+for(let u of us){u.cd-=dt;let foe=foes.find(v=>Math.abs(v.x-u.x)<u.range+10);if(foe){if(u.cd<=0){foe.hp-=u.dmg;u.cd=.8}}else{let tower=enemyT.find(t=>Math.abs(t.x-u.x)<u.range+10&&Math.abs(t.y-u.y)<85);if(tower){if(u.cd<=0){tower.hp-=u.dmg;u.cd=1}}else{let goal=s===0?865:135;u.x+=Math.sign(goal-u.x)*u.speed*dt;if(Math.abs(goal-u.x)<48&&u.cd<=0){game.base[base]-=u.dmg;u.cd=1.1}}}}
+for(let t of ts){t.cd-=dt;let target=foes.find(u=>Math.hypot(u.x-t.x,u.y-t.y)<155);if(target&&t.cd<=0){target.hp-=t.dmg;t.cd=.75}}
+}
+if(game.spawn>8){game.spawn=0;/* no free bot units: both players control their armies */}
+game.units=game.units.filter(u=>u.hp>0&&u.x>35&&u.x<965);game.towers=game.towers.filter(t=>t.hp>0);
+if(game.base[0]<=0||game.base[1]<=0||game.time<=0){game.over=true;game.result=game.base[0]<=0&&game.base[1]<=0?'НИЧЬЯ':game.base[0]<=0?'ПОБЕДА КРАСНОГО ИГРОКА':game.base[1]<=0?'ПОБЕДА СИНЕГО ИГРОКА':game.base[0]>game.base[1]?'ПОБЕДА СИНЕГО ПО ЗДОРОВЬЮ':'ПОБЕДА КРАСНОГО ПО ЗДОРОВЬЮ';say(game.result);}}
+function drawTower(x,y,col,scale=1){ctx.fillStyle='rgba(0,0,0,.25)';ctx.beginPath();ctx.ellipse(x,y+24*scale,35*scale,12*scale,0,0,7);ctx.fill();ctx.fillStyle=col;ctx.fillRect(x-21*scale,y-45*scale,42*scale,68*scale);ctx.fillStyle=col==='#3999ed'?'#a7ddff':'#ffc0a8';ctx.fillRect(x-28*scale,y-55*scale,56*scale,17*scale);ctx.fillStyle='#192334';ctx.fillRect(x-7*scale,y-20*scale,14*scale,25*scale)}
+function bar(x,y,w,hp,max){ctx.fillStyle='#392d3a';ctx.fillRect(x-w/2,y,w,5);ctx.fillStyle='#5ce0a0';ctx.fillRect(x-w/2,y,w*Math.max(0,hp/max),5)}
+function render(){ctx.clearRect(0,0,1000,570);let g=ctx.createLinearGradient(0,0,0,570);g.addColorStop(0,'#1b3850');g.addColorStop(1,'#29483e');ctx.fillStyle=g;ctx.fillRect(0,0,1000,570);
+ctx.fillStyle='#355d49';ctx.beginPath();ctx.moveTo(100,80);ctx.lineTo(900,80);ctx.lineTo(985,490);ctx.lineTo(15,490);ctx.closePath();ctx.fill();
+// isometric stone lane
+ctx.fillStyle='#8c8268';ctx.beginPath();ctx.moveTo(120,250);ctx.lineTo(500,95);ctx.lineTo(880,250);ctx.lineTo(500,440);ctx.closePath();ctx.fill();
+ctx.strokeStyle='rgba(255,235,190,.18)';ctx.lineWidth=2;for(let i=0;i<8;i++){let t=i/8;ctx.beginPath();ctx.moveTo(120+(380*t),250-155*t);ctx.lineTo(500+(380*t),440-190*t);ctx.stroke()}
+ctx.fillStyle='rgba(44,139,235,.16)';ctx.beginPath();ctx.moveTo(120,250);ctx.lineTo(500,95);ctx.lineTo(500,267);ctx.lineTo(120,420);ctx.fill();ctx.fillStyle='rgba(226,69,65,.16)';ctx.beginPath();ctx.moveTo(500,95);ctx.lineTo(880,250);ctx.lineTo(880,420);ctx.lineTo(500,267);ctx.fill();
+ctx.strokeStyle='#c9d0b4';ctx.setLineDash([9,9]);ctx.beginPath();ctx.moveTo(500,96);ctx.lineTo(500,438);ctx.stroke();ctx.setLineDash([]);
+if(game){drawTower(140,278,'#3999ed',1.22);drawTower(860,278,'#df514d',1.22);bar(140,208,105,game.base[0],1000);bar(860,208,105,game.base[1],1000);ctx.fillStyle='white';ctx.font='bold 14px system-ui';ctx.textAlign='center';ctx.fillText('СИНЯЯ КРЕПОСТЬ',140,177);ctx.fillText('КРАСНАЯ КРЕПОСТЬ',860,177);
+for(let t of game.towers){drawTower(t.x,t.y,'#c7c7d4',.48);bar(t.x,t.y-30,38,t.hp,300)}
+for(let u of game.units){let col=u.s===0?'#62baff':'#ff716c';ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.ellipse(u.x,u.y+8,15,6,0,0,7);ctx.fill();ctx.fillStyle=col;ctx.beginPath();ctx.arc(u.x,u.y-9,u.tank?12:9,0,7);ctx.fill();ctx.fillRect(u.x-(u.tank?10:6),u.y,u.tank?20:12,17);bar(u.x,u.y-27,28,u.hp,u.max)}
+ctx.textAlign='left';ctx.fillStyle='#e6f0ff';ctx.fillText('ИЗОМЕТРИЧЕСКАЯ АРЕНА',30,34);if(game.over){ctx.fillStyle='rgba(5,10,20,.75)';ctx.fillRect(230,220,540,100);ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='bold 25px system-ui';ctx.fillText(game.result,500,280)}if(game.paused){ctx.fillStyle='rgba(5,10,20,.6)';ctx.fillRect(0,0,1000,570);ctx.fillStyle='white';ctx.textAlign='center';ctx.font='bold 32px system-ui';ctx.fillText('ПАУЗА',500,285)}}else{ctx.fillStyle='white';ctx.textAlign='center';ctx.font='bold 25px system-ui';ctx.fillText('СОЗДАЙ КОМНАТУ, ЧТОБЫ НАЧАТЬ',500,285)}}
+function loop(now){let dt=Math.min(.05,(now-last)/1000||0);last=now;if(game&&isHost){step(dt);sendClock+=dt;if(sendClock>.08&&connected){sendClock=0;send({type:'state',game})}}render();if(game){$('time').textContent=String(Math.floor(game.time/60)).padStart(2,'0')+':'+String(Math.floor(game.time%60)).padStart(2,'0');$('gold').textContent=Math.floor(game.gold[my()]);$('ul').textContent=game.ul[my()];$('tl').textContent=game.tl[my()];$('side').textContent=side===0?'Синий':side===1?'Красный':'—'}requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script></body></html>
